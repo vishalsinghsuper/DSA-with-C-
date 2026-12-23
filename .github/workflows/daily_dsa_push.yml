@@ -1,0 +1,111 @@
+name: Daily DSA C++ Push
+
+on:
+  schedule:
+    # 12:30 UTC = 18:00 (6:00 PM) IST daily
+    - cron: '30 12 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Run even if 10 commits were already pushed today (IST)'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: daily-dsa-push
+  cancel-in-progress: false
+
+jobs:
+  push-daily-solutions:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: main
+
+      - name: Configure git author
+        run: |
+          git config user.name "vishalsinghsuper"
+          git config user.email "vishalkumardal@gmail.com"
+          git pull --rebase origin main
+
+      - name: Push up to 10 queued C++ solutions one by one
+        env:
+          FORCE_RUN: ${{ inputs.force || 'false' }}
+        run: |
+          set -euo pipefail
+          TODAY=$(TZ=Asia/Kolkata date +%Y-%m-%d)
+          echo "IST date: $TODAY"
+
+          EXISTING_COUNT=$(git log -n 40 --format='%s' | grep -Ec "^Add (Arrays|Strings): .* \(${TODAY}\)$" || true)
+          echo "Existing commits for $TODAY: $EXISTING_COUNT"
+          if [ "$FORCE_RUN" != "true" ] && [ "$EXISTING_COUNT" -ge 10 ]; then
+            echo "::notice::Already pushed $EXISTING_COUNT solutions for $TODAY. Skipping."
+            exit 0
+          fi
+
+          SELECTED=()
+          for FOLDER in Arrays Strings; do
+            QUEUE_DIR=".daily_queue/$FOLDER"
+            if [ ! -d "$QUEUE_DIR" ]; then
+              continue
+            fi
+            while IFS= read -r FILE; do
+              [ -n "$FILE" ] && SELECTED+=("$FOLDER|$FILE")
+            done < <(find "$QUEUE_DIR" -maxdepth 1 -name '*.cpp' -type f | sort | head -n 5)
+          done
+
+          if [ "${#SELECTED[@]}" -eq 0 ]; then
+            echo "::notice::Daily queue is empty. Add more .cpp files to .daily_queue/Arrays and .daily_queue/Strings to continue."
+            exit 0
+          fi
+
+          echo "### Pushed Solutions ($TODAY)" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+
+          PUSHED=0
+          for ENTRY in "${SELECTED[@]}"; do
+            FOLDER="${ENTRY%%|*}"
+            SRC="${ENTRY#*|}"
+            NAME="$(basename "$SRC")"
+            DEST="$FOLDER/$NAME"
+
+            TITLE=$(sed -n '1s/^\/\/ Problem: //p' "$SRC")
+            if [ -z "$TITLE" ]; then
+              TITLE="${NAME%.cpp}"
+            fi
+
+            if [ -e "$DEST" ]; then
+              echo "::warning::Skipping $DEST because it already exists."
+              git rm -f "$SRC"
+              git commit -m "Remove duplicate queued file: $SRC ($TODAY)"
+              git push origin main
+              continue
+            fi
+
+            git mv "$SRC" "$DEST"
+            g++ -std=c++17 -Wall -Wextra -Werror "$DEST" -o /tmp/dsa_ci_test
+            /tmp/dsa_ci_test
+            rm -f /tmp/dsa_ci_test
+
+            COMMIT_MSG="Add $FOLDER: $TITLE ($TODAY)"
+            git commit -m "$COMMIT_MSG"
+
+            if ! git push origin main; then
+              git pull --rebase origin main
+              git push origin main
+            fi
+
+            SHA=$(git rev-parse --short HEAD)
+            echo "- \`$SHA\` \`$DEST\` — $COMMIT_MSG" >> "$GITHUB_STEP_SUMMARY"
+            PUSHED=$((PUSHED + 1))
+            sleep 2
+          done
+
+          echo "Successfully pushed $PUSHED commits for $TODAY."
