@@ -2,8 +2,8 @@ name: Daily DSA C++ Push
 
 on:
   schedule:
-    # 12:30 UTC = 18:00 (6:00 PM) IST daily
-    - cron: '30 12 * * *'
+    # 04:17 UTC = 09:47 AM IST daily (off-peak minute + early morning buffer so delays stay on the same day)
+    - cron: '17 4 * * *'
   workflow_dispatch:
     inputs:
       force:
